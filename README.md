@@ -1,9 +1,42 @@
 # percona-pg-showdown
 
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18.7-336791?logo=postgresql&logoColor=white)](https://www.postgresql.org/docs/18/)
+[![Percona](https://img.shields.io/badge/Percona%20Distribution-PG%2018-0067B1)](https://docs.percona.com/postgresql/18/)
+[![Platform](https://img.shields.io/badge/platform-Rocky%20Linux%209-FCC624?logo=linux&logoColor=black)](#the-machine)
+[![pgbench](https://img.shields.io/badge/pgbench-23%2C383%20tps-success)](#pgbench)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 Percona Distribution for PostgreSQL 18 on a Rocky Linux 9 VM: install, tuning
 for the xtrachain workload, a dummy-data test, and the numbers it produced.
 
 Everything here was run on the VM `xbm-db-stress` on 2026-12-13.
+
+## At a glance
+
+| What | Result |
+| --- | --- |
+| Engine | Percona Server for PostgreSQL 18.7.1 (`psql 18.7`) |
+| Box | 4 vCPU, 8 GB RAM, one virtual disk |
+| Test data | 2M backups, 6M jobs, 12M events — 2526 MB |
+| Load time | about 10 minutes, `VACUUM ANALYZE` included |
+| Read only | **23,383 tps** (pgbench, 8 clients) |
+| Read/write | 1,820 tps, 4.40 ms average |
+| UI read (query 1) | 850 ms cold, **5.7 ms warm** |
+| 30-day report (query 6) | 1.24 s |
+
+## Contents
+
+- [The machine](#the-machine)
+- [Install](#install)
+- [Tuning](#tuning)
+- [Dummy data](#dummy-data)
+- [Test results](#test-results)
+- [pgbench](#pgbench)
+- [Troubleshooting](#troubleshooting)
+- [What to change for production](#what-to-change-for-production)
+- [Files](#files)
+- [Sources](#sources)
+- [License](#license)
 
 ## The machine
 
@@ -64,8 +97,8 @@ small, `jit` is off, and the parallel settings stay at 2.
 
 Rows marked **(default)** keep the upstream PostgreSQL 18 value. They are listed
 because a reader should see them, and because a few of them are the reason the
-numbers look the way they do (`synchronous_commit`, the parallel settings). Every
-other row is a change from the default.
+numbers look the way they do (`synchronous_commit`, the parallel settings).
+Every other row is a change from the default.
 
 | Parameter | Value | Default | Why |
 | --- | --- | --- | --- |
@@ -182,6 +215,28 @@ app. If a bulk load needs more speed, raise it for that session only:
 SET synchronous_commit = off;   -- this session only, not the server
 ```
 
+## Troubleshooting
+
+**dnf stops with HTTP 499, or crawls at 13 kB/s.** The mirror drops plain HTTP
+and throttles long downloads. Switch the repo files to `https://repo.percona.com`
+and add `timeout=300`, `minrate=0`, `retries=10` to `/etc/dnf/dnf.conf`. One
+broken repo aborts the whole transaction, so disable the repos you do not need
+with `--disablerepo=`.
+
+**`systemctl start postgresql-18` fails, or the cluster is missing.** The
+Percona package installs the binaries but does not run `initdb`. Run
+`/usr/pgsql-18/bin/postgresql-18-setup initdb` first.
+
+**The MySQL repo disappeared.** `percona-release setup ppg18` disables every
+other Percona repo. Use `percona-release enable ppg-18` instead.
+
+**`io_method = io_uring` is rejected.** That build has no liburing support.
+Keep `worker`.
+
+**Query 1 is slow the first time.** That is cold I/O on a 2M-row table: 822 ms
+of the 850 ms is disk wait. The warm run is 5.7 ms. Add RAM or a faster disk
+before you add an index.
+
 ## What to change for production
 
 - **RAM**: `shared_buffers` = 25% and `effective_cache_size` = 75% of the real
@@ -221,3 +276,17 @@ results/                          raw output from this VM
 - Autovacuum, `autovacuum_vacuum_max_threshold`, `autovacuum_worker_slots`:
   <https://www.postgresql.org/docs/18/runtime-config-vacuum.html>
 - Release 18 async I/O: <https://www.postgresql.org/docs/18/release-18.html>
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+The numbers come from one lab VM with dummy data. Use them as a guide for the
+shape of the workload, not as a guarantee for your hardware.
+
+---
+
+Part of a three-engine test on the same VM:
+[PostgreSQL](https://github.com/Roaphy/percona-pg-showdown) ·
+[MySQL](https://github.com/Roaphy/percona-mysql-showdown) ·
+[MongoDB](https://github.com/Roaphy/percona-mongo-showdown)
