@@ -62,41 +62,59 @@ a scheduler that inserts a few rows every 15 minutes, and bursty backup jobs.
 There is no analytics warehouse and no long report. That is why `work_mem` stays
 small, `jit` is off, and the parallel settings stay at 2.
 
-| Parameter | Value | Why |
-| --- | --- | --- |
-| `shared_buffers` | 2GB | 25% of 8 GB. The rest is left to the OS page cache. |
-| `effective_cache_size` | 6GB | 75% of RAM, planner hint only, uses no memory. |
-| `work_mem` | 16MB | 100 sessions × 16 MB = 1.6 GB worst case, fits. |
-| `maintenance_work_mem` | 512MB | 10% of RAM for VACUUM and index builds. |
-| `wal_buffers` | 16MB | 3% of `shared_buffers`, capped at 16 MB. |
-| `max_connections` | 100 | One UI plus jobs; 40 real clients is plenty. |
-| `io_method` | `worker` | PG18 async I/O default; `io_uring` needs a liburing build. Restart only. |
-| `io_workers` | 4 | One I/O worker per vCPU. |
-| `effective_io_concurrency` | 200 | Virtual SSD: many outstanding reads are cheap (range 1–1000). |
-| `maintenance_io_concurrency` | 100 | Same idea for VACUUM and index builds. |
-| `random_page_cost` | 1.1 | SSD: a random read costs about the same as a sequential one. |
-| `min_wal_size` / `max_wal_size` | 1GB / 4GB | A backup burst does not force a checkpoint every few seconds. |
-| `checkpoint_timeout` | 15min | Fewer, larger checkpoints. |
-| `checkpoint_completion_target` | 0.9 | Spread the write-back over most of the interval. |
-| `wal_compression` | on | Less WAL for the same change. |
-| `synchronous_commit` | on | Kept: a COMMIT ack means the record is on disk. |
-| `max_worker_processes` / `max_parallel_workers` | 4 / 4 | One per vCPU. |
-| `max_parallel_workers_per_gather` | 2 | Leave cores for the UI sessions. |
-| `autovacuum_worker_slots` | 8 | PG18: slots reserved at startup. Restart only. |
-| `autovacuum_max_workers` | 3 | Reloadable in PG18, must not exceed the slots. |
-| `autovacuum_naptime` | 30s | Faster reaction on a busy table. |
-| `autovacuum_vacuum_scale_factor` | 0.05 | The 20% default never fires on a 12M-row table. |
-| `autovacuum_vacuum_max_threshold` | 10000000 | PG18 hard cap, so a huge table still gets vacuumed. |
-| `track_io_timing` | on | Needed for `pg_stat_io` and honest cost estimates. |
-| `shared_preload_libraries` | `pg_stat_statements` | Per-query totals for the app. |
-| `log_min_duration_statement` | 1000ms | Catch the slow queries without logging everything. |
-| `jit` | off | Queries take milliseconds; JIT only adds compile time. |
+Rows marked **(default)** keep the upstream PostgreSQL 18 value. They are listed
+because a reader should see them, and because a few of them are the reason the
+numbers look the way they do (`synchronous_commit`, the parallel settings). Every
+other row is a change from the default.
+
+| Parameter | Value | Default | Why |
+| --- | --- | --- | --- |
+| `shared_buffers` | 2GB | 128MB | 25% of 8 GB. The rest is left to the OS page cache. |
+| `effective_cache_size` | 6GB | 4GB | 75% of RAM, planner hint only, uses no memory. |
+| `work_mem` | 16MB | 4MB | 100 sessions × 16 MB = 1.6 GB worst case, fits. |
+| `maintenance_work_mem` | 512MB | 64MB | 10% of RAM for VACUUM and index builds. |
+| `wal_buffers` | 16MB **(default)** | 16MB via the automatic `-1` | 3% of `shared_buffers` is 16 MB here, so the automatic value is the same. |
+| `max_connections` | 100 **(default)** | 100 | One UI plus jobs; 40 real clients is plenty. |
+| `io_method` | `worker` **(default)** | `worker` | PG18 async I/O default; `io_uring` needs a liburing build. Restart only. |
+| `io_workers` | 4 | 3 | One I/O worker per vCPU. |
+| `effective_io_concurrency` | 200 | 16 | Virtual SSD: many outstanding reads are cheap (range 1–1000). |
+| `maintenance_io_concurrency` | 100 | 16 | Same idea for VACUUM and index builds. |
+| `random_page_cost` | 1.1 | 4.0 | SSD: a random read costs about the same as a sequential one. |
+| `default_statistics_target` | 100 **(default)** | 100 | Fine for these indexes and for an even data spread. |
+| `min_wal_size` / `max_wal_size` | 1GB / 4GB | 80MB / 1GB | A backup burst does not force a checkpoint every few seconds. |
+| `checkpoint_timeout` | 15min | 5min | Fewer, larger checkpoints. |
+| `checkpoint_completion_target` | 0.9 **(default)** | 0.9 | Spread the write-back over most of the interval. |
+| `wal_compression` | on | off | Less WAL for the same change. |
+| `wal_level` | replica **(default)** | replica | Needed for a standby or a consistent base backup. |
+| `synchronous_commit` | on **(default)** | on | Kept: a COMMIT ack means the record is on disk. |
+| `max_worker_processes` / `max_parallel_workers` | 4 / 4 | 8 / 8 | One per vCPU. |
+| `max_parallel_workers_per_gather` | 2 **(default)** | 2 | Leave cores for the UI sessions. |
+| `max_parallel_maintenance_workers` | 2 **(default)** | 2 | VACUUM and index builds share the cores. |
+| `autovacuum_worker_slots` | 8 | 16 | PG18: slots reserved at startup. Restart only. |
+| `autovacuum_max_workers` | 3 **(default)** | 3 | Must not exceed the slots above. |
+| `autovacuum_naptime` | 30s | 1min | Faster reaction on a busy table. |
+| `autovacuum_vacuum_scale_factor` | 0.05 | 0.2 | The 20% default never fires on a 12M-row table. |
+| `autovacuum_vacuum_max_threshold` | 10000000 | 100000000 | PG18 hard cap, so a huge table still gets vacuumed. |
+| `autovacuum_vacuum_cost_limit` | 1000 | -1 (= 200) | Let a vacuum worker do more before it sleeps. |
+| `autovacuum_vacuum_cost_delay` | 2ms **(default)** | 2ms | Kept; the cost limit above is the lever. |
+| `track_io_timing` | on | off | Needed for `pg_stat_io` and honest cost estimates. |
+| `shared_preload_libraries` | `pg_stat_statements` | empty | Per-query totals for the app. |
+| `pg_stat_statements.max` | 10000 | 5000 | Room for every statement the scheduler runs. |
+| `pg_stat_statements.track` | `all` | `top` | Also count statements inside functions. |
+| `log_min_duration_statement` | 1000ms | -1 (off) | Catch the slow queries without logging everything. |
+| `log_checkpoints` | on | off | See checkpoint frequency against the WAL settings. |
+| `log_lock_waits` | on | off | The UI's lock stalls must leave a trace. |
+| `log_temp_files` | 0 | -1 (off) | Log every spill, so a small `work_mem` is visible. |
+| `log_autovacuum_min_duration` | 0 | 10min | Log every autovacuum run for this test. |
+| `log_line_prefix` | `'%m [%p] %q%u@%d '` | `'%m [%p] '` | Adds user and database to each line. |
+| `TimeZone` / `log_timezone` | UTC **(default)** | initdb timezone | UTC on this host, so no change. |
+| `jit` | off | on | Queries take milliseconds; JIT only adds compile time. |
 
 Check the result:
 
 ```bash
 runuser -u postgres -- psql -Atc "select name, setting, unit from pg_settings
-  where name in ('shared_buffers','io_method','io_workers','effective_io_concurrency')"
+where name in ('shared_buffers','io_method','io_workers','effective_io_concurrency')"
 ```
 
 ## Dummy data
