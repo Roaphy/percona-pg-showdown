@@ -1,2 +1,205 @@
 # percona-pg-showdown
-Percona Distribution for PostgreSQL 18 on Rocky Linux 9: install, tuning for the xtrachain workload, dummy-data test and benchmark results
+
+Percona Distribution for PostgreSQL 18 on a Rocky Linux 9 VM: install, tuning
+for the xtrachain workload, a dummy-data test, and the numbers it produced.
+
+Everything here was run on the VM `xbm-db-stress` on 2026-12-13.
+
+## The machine
+
+| Item | Value |
+| --- | --- |
+| VM | `xbm-db-stress` (VMware Workstation, NAT) |
+| OS | Rocky Linux 9.9 (Blue Onyx) |
+| CPU | 4 vCPU |
+| RAM | 8 GB (4 GB swap) |
+| Disk | 55 GB single virtual disk, `/` |
+| SELinux | permissive |
+| Installed | `psql (PostgreSQL) 18.7 - Percona Server for PostgreSQL 18.7.1` |
+| Data dir | `/var/lib/pgsql/18/data` |
+| Service | `postgresql-18` |
+
+The host already ran Percona Server for MySQL 8.4 and XtraBackup 8.0. The
+PostgreSQL install does not touch them.
+
+## Install
+
+Follows <https://docs.percona.com/postgresql/18/yum.html>:
+
+```bash
+dnf -y install curl
+dnf -y install https://repo.percona.com/yum/percona-release-latest.noarch.rpm
+percona-release enable ppg-18
+dnf -y install percona-postgresql18-server percona-postgresql18-contrib
+/usr/pgsql-18/bin/postgresql-18-setup initdb
+systemctl enable --now postgresql-18
+```
+
+`install/install-percona-pg18.sh` does the same with two changes that this host
+needed:
+
+1. `percona-release enable ppg-18` instead of `setup ppg18`. `setup` disables
+   every other Percona repo, and this host still needs the MySQL 8.4 repo.
+2. `--disablerepo=pdps-84-lts-release-x86_64 --disablerepo=prel-release-noarch
+   --disablerepo=telemetry-release-x86_64`. The mirror returned HTTP 499 and
+   reset the connection on those repos, and one bad repo aborts the whole dnf
+   transaction. The repo files were also switched from `http://` to
+   `https://repo.percona.com`, and `/etc/dnf/dnf.conf` got `timeout=300`,
+   `minrate=0`, `retries=10`. Without that, dnf gave up on the 2 MB server
+   package at about 13 kB/s.
+
+The package does not run `initdb`. `postgresql-18-setup initdb` does it.
+
+## Tuning
+
+`install/tune.sh` copies `config/conf.d/99-tuning.conf` to
+`/etc/postgresql-tuning/` and adds `include_dir = '/etc/postgresql-tuning'` to
+`postgresql.conf`, so the stock file stays untouched.
+
+The values are sized for **this app**: xtrachain is a small OLTP workload — a
+web UI that reads and writes single rows (backup list, job log, restore point),
+a scheduler that inserts a few rows every 15 minutes, and bursty backup jobs.
+There is no analytics warehouse and no long report. That is why `work_mem` stays
+small, `jit` is off, and the parallel settings stay at 2.
+
+| Parameter | Value | Why |
+| --- | --- | --- |
+| `shared_buffers` | 2GB | 25% of 8 GB. The rest is left to the OS page cache. |
+| `effective_cache_size` | 6GB | 75% of RAM, planner hint only, uses no memory. |
+| `work_mem` | 16MB | 100 sessions × 16 MB = 1.6 GB worst case, fits. |
+| `maintenance_work_mem` | 512MB | 10% of RAM for VACUUM and index builds. |
+| `wal_buffers` | 16MB | 3% of `shared_buffers`, capped at 16 MB. |
+| `max_connections` | 100 | One UI plus jobs; 40 real clients is plenty. |
+| `io_method` | `worker` | PG18 async I/O default; `io_uring` needs a liburing build. Restart only. |
+| `io_workers` | 4 | One I/O worker per vCPU. |
+| `effective_io_concurrency` | 200 | Virtual SSD: many outstanding reads are cheap (range 1–1000). |
+| `maintenance_io_concurrency` | 100 | Same idea for VACUUM and index builds. |
+| `random_page_cost` | 1.1 | SSD: a random read costs about the same as a sequential one. |
+| `min_wal_size` / `max_wal_size` | 1GB / 4GB | A backup burst does not force a checkpoint every few seconds. |
+| `checkpoint_timeout` | 15min | Fewer, larger checkpoints. |
+| `checkpoint_completion_target` | 0.9 | Spread the write-back over most of the interval. |
+| `wal_compression` | on | Less WAL for the same change. |
+| `synchronous_commit` | on | Kept: a COMMIT ack means the record is on disk. |
+| `max_worker_processes` / `max_parallel_workers` | 4 / 4 | One per vCPU. |
+| `max_parallel_workers_per_gather` | 2 | Leave cores for the UI sessions. |
+| `autovacuum_worker_slots` | 8 | PG18: slots reserved at startup. Restart only. |
+| `autovacuum_max_workers` | 3 | Reloadable in PG18, must not exceed the slots. |
+| `autovacuum_naptime` | 30s | Faster reaction on a busy table. |
+| `autovacuum_vacuum_scale_factor` | 0.05 | The 20% default never fires on a 12M-row table. |
+| `autovacuum_vacuum_max_threshold` | 10000000 | PG18 hard cap, so a huge table still gets vacuumed. |
+| `track_io_timing` | on | Needed for `pg_stat_io` and honest cost estimates. |
+| `shared_preload_libraries` | `pg_stat_statements` | Per-query totals for the app. |
+| `log_min_duration_statement` | 1000ms | Catch the slow queries without logging everything. |
+| `jit` | off | Queries take milliseconds; JIT only adds compile time. |
+
+Check the result:
+
+```bash
+runuser -u postgres -- psql -Atc "select name, setting, unit from pg_settings
+  where name in ('shared_buffers','io_method','io_workers','effective_io_concurrency')"
+```
+
+## Dummy data
+
+`sql/schema.sql` is a cut-down xtrachain model: `app_users`, `hosts`, `chains`,
+`backups`, `backup_jobs`, `job_events`, with the indexes the UI needs.
+
+`sql/dummy-data.sql` fills it with `generate_series`:
+
+| Table | Rows | Time |
+| --- | --- | --- |
+| `app_users` | 500 | 21 ms |
+| `hosts` | 500 | 12 ms |
+| `chains` | 20,000 | 1.2 s |
+| `backups` | 2,000,000 | 56 s |
+| `backup_jobs` | 6,000,000 | 2 min 25 s |
+| `job_events` | 12,000,000 | 6 min 39 s |
+| `VACUUM (ANALYZE)` | — | 25 s |
+
+Database size after the load: **2526 MB**. The chains cover the last 60 days,
+one every 259 seconds, and each chain has 100 backups.
+
+```bash
+runuser -u postgres -- createdb xtra
+runuser -u postgres -- psql -d xtra -f sql/schema.sql
+runuser -u postgres -- psql -d xtra -f sql/dummy-data.sql
+```
+
+## Test results
+
+`sql/test-queries.sql` runs six queries that look like the UI's reads, each with
+`EXPLAIN (ANALYZE, BUFFERS)`.
+
+| Query | Time |
+| --- | --- |
+| 1. Newest backups for one host (30 days, 20 rows) | 742 ms cold, **5.7 ms warm** |
+| 2. Failed chains in the last week | 5.9 ms |
+| 3. Restore point: nearest backup to a moment | 2.6 ms |
+| 4. Error events for one job | 3.0 ms |
+| 5. Write path: insert a job and an event | ok |
+| 6. Size by engine over 30 days | 1242 ms |
+
+Query 1 is the only one that pays for cold I/O: 2084 of its 2172 buffers were
+read from disk the first time, and 822 ms of the 850 ms was I/O wait. The second
+run hits the buffer pool and takes 5.7 ms.
+
+Query 6 is a 30-day aggregate over 2M backups. The planner uses a parallel
+sequential scan (3 workers) and hash joins, which is the right plan for a report
+that touches a third of the table.
+
+## pgbench
+
+`bench/run-pgbench.sh`, scale 20 (about 300 MB), 8 clients, 2 threads, 45 s:
+
+| Run | TPS | Average latency |
+| --- | --- | --- |
+| Read only (`-S`) | 23,383 | 0.342 ms |
+| Read/write (TPC-B-like) | 1,820 | 4.396 ms |
+
+The read/write run is limited by `synchronous_commit = on` and by the single
+virtual disk: every commit is an fsync. That is the correct setting for this
+app. If a bulk load needs more speed, raise it for that session only:
+
+```sql
+SET synchronous_commit = off;   -- this session only, not the server
+```
+
+## What to change for production
+
+- **RAM**: `shared_buffers` = 25% and `effective_cache_size` = 75% of the real
+  RAM. Both are set for 8 GB here.
+- **Connections**: if the app opens more than about 40 connections, put
+  pgbouncer (`percona-pgbouncer`) in front instead of raising
+  `max_connections`. Each backend costs memory.
+- **Backups**: xtrachain backs up MySQL only. For PostgreSQL use pgBackRest
+  (`percona-pgbackrest`), which is part of the same distribution.
+- **WAL on its own disk**: on a real server, put `pg_wal` on a separate volume
+  from the data files.
+- **Huge pages**: with `shared_buffers` at 2 GB or more, set
+  `huge_pages = try` and reserve pages in the OS.
+- **Watch**: `pg_stat_statements` for the top queries, `pg_stat_io` (new in 18)
+  for read and write volume, and `pg_stat_activity` for lock waits. The tuning
+  file already logs statements over 1 s and every lock wait.
+
+## Files
+
+```
+install/install-percona-pg18.sh   install from the Percona repo
+install/tune.sh                   apply the tuning file and restart
+config/conf.d/99-tuning.conf      the settings
+sql/schema.sql                    tables and indexes
+sql/dummy-data.sql                the generator
+sql/test-queries.sql              the six test queries
+bench/run-pgbench.sh              pgbench runs
+results/                          raw output from this VM
+```
+
+## Sources
+
+- Install: <https://docs.percona.com/postgresql/18/yum.html>
+- Repositories: <https://docs.percona.com/postgresql/18/repo-overview.html>
+- Resource settings, `io_method`, `io_workers`:
+  <https://www.postgresql.org/docs/18/runtime-config-resource.html>
+- Autovacuum, `autovacuum_vacuum_max_threshold`, `autovacuum_worker_slots`:
+  <https://www.postgresql.org/docs/18/runtime-config-vacuum.html>
+- Release 18 async I/O: <https://www.postgresql.org/docs/18/release-18.html>
