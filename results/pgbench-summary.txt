@@ -1,0 +1,29 @@
+pgbench 18.7 (Percona Server for PostgreSQL 18.7.1)
+VM xbm-db-stress: 4 vCPU, 8 GB RAM, Rocky Linux 9.9
+scale=20 clients=8 threads=2 time=45s
+
+== read only ==
+transaction type: <builtin: select only>
+scaling factor: 20
+query mode: simple
+number of clients: 8
+number of threads: 2
+duration: 45 s
+number of transactions actually processed: 1051679
+number of failed transactions: 0 (0.000%)
+latency average = 0.342 ms
+initial connection time = 40.661 ms
+tps = 23382.678730 (without initial connection time)
+
+== read/write (default TPC-B-like) ==
+transaction type: <builtin: TPC-B (sort of)>
+scaling factor: 20
+query mode: simple
+number of clients: 8
+number of threads: 2
+duration: 45 s
+number of transactions actually processed: 81913
+number of failed transactions: 0 (0.000%)
+latency average = 4.396 ms
+initial connection time = 23.135 ms
+tps = 1819.944030 (without initial connection time)
