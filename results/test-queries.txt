@@ -1,0 +1,29 @@
+Test queries on the xtra database (2526 MB, 2M backups, 12M events).
+PostgreSQL 18.7 - Percona Server for PostgreSQL 18.7.1, tuned with
+config/conf.d/99-tuning.conf.
+
+Query 1, cold cache (first run after the load):
+ Limit  (cost=2317.17..2317.22 rows=20 width=27) (actual time=850.723..850.727 rows=20.00 loops=1)
+   Buffers: shared hit=68 read=2104
+   I/O Timings: shared read=822.104
+ Execution Time: 850.852 ms
+
+Query 1, warm cache (same query, second run):
+ Limit  (cost=2317.17..2317.22 rows=20 width=27) (actual time=5.719..5.723 rows=20.00 loops=1)
+   Buffers: shared hit=2172
+ Execution Time: 5.719 ms
+
+Query 2, failed chains in the last week:
+ Execution Time: 5.859 ms
+
+Query 3, restore point (nearest backup to a moment):
+ Execution Time: 2.560 ms
+
+Query 4, error events for one job:
+ Execution Time: 3.003 ms
+
+Query 5, write path (insert job + event): ok
+
+Query 6, size by engine over 30 days:
+   Parallel Seq Scan on backups b  (actual time=1.059..653.320 rows=333707.00 loops=3)
+ Execution Time: 1242.582 ms
