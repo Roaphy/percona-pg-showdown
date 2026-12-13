@@ -132,7 +132,7 @@ runuser -u postgres -- psql -d xtra -f sql/dummy-data.sql
 
 | Query | Time |
 | --- | --- |
-| 1. Newest backups for one host (30 days, 20 rows) | 742 ms cold, **5.7 ms warm** |
+| 1. Newest backups for one host (30 days, 20 rows) | 850 ms cold, **5.7 ms warm** |
 | 2. Failed chains in the last week | 5.9 ms |
 | 3. Restore point: nearest backup to a moment | 2.6 ms |
 | 4. Error events for one job | 3.0 ms |
@@ -141,7 +141,7 @@ runuser -u postgres -- psql -d xtra -f sql/dummy-data.sql
 
 Query 1 is the only one that pays for cold I/O: 2084 of its 2172 buffers were
 read from disk the first time, and 822 ms of the 850 ms was I/O wait. The second
-run hits the buffer pool and takes 5.7 ms.
+run hits the buffer pool and takes 5.7 ms. A repeat cold run took 742 ms.
 
 Query 6 is a 30-day aggregate over 2M backups. The planner uses a parallel
 sequential scan (3 workers) and hash joins, which is the right plan for a report
